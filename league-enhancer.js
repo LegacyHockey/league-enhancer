@@ -856,13 +856,16 @@
   document.head.appendChild(style);
 })();
 /* ===== Leader widgets: show team name under each player =====
-   Legacy.Hockey – add to league-enhancer.js
-   Looks up each player's team from their profile page title
-   ("Chaska - 2026-27 Regular Season - Roster - ...") and caches it
-   in the browser for 12 hours so repeat visits don't refetch. */
+   Gets player -> team from ONE request to the league stats page the
+   widget links to (top 30 skaters, full team name in the Team cell).
+   Only a player missing from that list gets a profile-page lookup
+   (max 5). Results are cached in the browser for 3 days. Re-checks
+   for 30 seconds because the widgets are drawn after page load. */
 (function () {
-  var CACHE_KEY = 'lh_leaderTeams_v1';
-  var TTL = 12 * 60 * 60 * 1000;
+  var CACHE_KEY = 'lh_leaderTeams_v2';
+  var TTL = 3 * 24 * 60 * 60 * 1000;
+  var MAX_PROFILE_LOOKUPS = 5;
+  var statsDone = {}, profileTried = {}, busy = false;
 
   function loadCache() {
     try {
@@ -870,19 +873,14 @@
       return (c.t && Date.now() - c.t < TTL) ? c : { t: Date.now(), m: {} };
     } catch (e) { return { t: Date.now(), m: {} }; }
   }
-  function saveCache(c) {
-    try { localStorage.setItem(CACHE_KEY, JSON.stringify(c)); } catch (e) {}
+  var cache = loadCache();
+  function saveCache() {
+    try { localStorage.setItem(CACHE_KEY, JSON.stringify(cache)); } catch (e) {}
   }
 
-  function playerId(href) {
+  function pidOf(href) {
     var m = (href || '').match(/roster_players\/(\d+)/);
     return m ? m[1] : null;
-  }
-
-  function teamFromTitle(title) {
-    // Team is everything before " - 2026-27 ..." (the season)
-    var t = (title || '').split(/\s+-\s+\d{4}-\d{2}/)[0].trim();
-    return t && t !== title ? t : null;
   }
 
   function addStyles() {
@@ -897,69 +895,118 @@
     document.head.appendChild(s);
   }
 
-  function addLabel(anchor, team, inHighlight) {
-    var host = inHighlight ? anchor.closest('.stats-minor') : anchor.parentNode;
-    if (!host || host.querySelector('.lh-team[data-pid]')) return;
-    var span = document.createElement('span');
-    span.className = 'lh-team';
-    span.setAttribute('data-pid', playerId(anchor.getAttribute('href')));
-    span.textContent = team;
-    host.appendChild(span);
+  function targets() {
+    var out = [];
+    document.querySelectorAll('.widget-leader').forEach(function (w) {
+      w.querySelectorAll('td a.leaderName').forEach(function (a) {
+        out.push({ a: a, host: a.parentNode });
+      });
+      w.querySelectorAll('.stats-minor a[href*="roster_players"]').forEach(function (a) {
+        out.push({ a: a, host: a.closest('.stats-minor') });
+      });
+    });
+    out.forEach(function (x) { x.pid = pidOf(x.a.getAttribute('href')); });
+    return out.filter(function (x) { return x.pid && x.host; });
+  }
+
+  function paint() {
+    targets().forEach(function (x) {
+      var team = cache.m[x.pid];
+      if (!team || x.host.querySelector('.lh-team')) return;
+      var span = document.createElement('span');
+      span.className = 'lh-team';
+      span.textContent = team;
+      x.host.appendChild(span);
+    });
+  }
+
+  function statsUrls() {
+    var urls = {};
+    document.querySelectorAll('.widget-leader a[href*="/stats/league_instance/"]').forEach(function (a) {
+      var u = a.getAttribute('href');
+      var li = (u.match(/league_instance\/(\d+)/) || [])[1];
+      var ss = (u.match(/subseason=(\d+)/) || [])[1];
+      if (li) urls['/stats/league_instance/' + li + (ss ? '?subseason=' + ss : '')] = true;
+    });
+    return Object.keys(urls);
+  }
+
+  function getHtml(url) {
+    return fetch(url, { credentials: 'same-origin' }).then(function (r) {
+      if (!r.ok) throw new Error(r.status); // e.g. 403 bot check
+      return r.text();
+    });
+  }
+
+  function readStats(html) {
+    var d = new DOMParser().parseFromString(html, 'text/html');
+    d.querySelectorAll('table').forEach(function (t) {
+      var heads = [].map.call(t.querySelectorAll('thead th'), function (h) { return h.textContent.trim(); });
+      var ti = heads.indexOf('Team');
+      if (ti < 0) return;
+      t.querySelectorAll('tbody tr').forEach(function (tr) {
+        var a = tr.querySelector('a[href*="roster_players"]');
+        var cell = tr.cells[ti];
+        if (!a || !cell) return;
+        var link = cell.querySelector('a');
+        var team = (link && link.getAttribute('title')) || cell.textContent.trim();
+        var pid = pidOf(a.getAttribute('href'));
+        if (pid && team) cache.m[pid] = team;
+      });
+    });
+  }
+
+  function readProfile(pid, html) {
+    var m = html.match(/<title>([\s\S]*?)<\/title>/i);
+    if (!m) return;
+    var title = m[1].replace(/&amp;/g, '&').trim();
+    var team = title.split(/\s+-\s+\d{4}-\d{2}/)[0].trim();
+    if (team && team !== title) cache.m[pid] = team;
   }
 
   function run() {
-    var widgets = document.querySelectorAll('.widget-leader');
-    if (!widgets.length) return;
+    if (!document.querySelector('.widget-leader')) return;
     addStyles();
+    paint();
+    if (busy) return;
+    var missing = targets().filter(function (x) { return !cache.m[x.pid]; });
+    if (!missing.length) return;
 
-    var cache = loadCache();
-    var targets = []; // {a, pid, hl}
-    widgets.forEach(function (w) {
-      w.querySelectorAll('td a.leaderName').forEach(function (a) {
-        targets.push({ a: a, pid: playerId(a.getAttribute('href')), hl: false });
-      });
-      w.querySelectorAll('.stats-minor a[href*="roster_players"]').forEach(function (a) {
-        targets.push({ a: a, pid: playerId(a.getAttribute('href')), hl: true });
-      });
-    });
-
-    var need = {};
-    targets.forEach(function (x) {
-      if (!x.pid) return;
-      if (cache.m[x.pid]) addLabel(x.a, cache.m[x.pid], x.hl);
-      else need[x.pid] = true;
-    });
-
-    var ids = Object.keys(need);
-    if (!ids.length) return;
-
-    // Fetch a few at a time to be gentle on the server
-    var i = 0, active = 0, LIMIT = 4;
-    function next() {
-      while (active < LIMIT && i < ids.length) {
-        (function (pid) {
-          active++;
-          fetch('/roster_players/' + pid, { credentials: 'same-origin' })
-            .then(function (r) { return r.text(); })
-            .then(function (html) {
-              var m = html.match(/<title>([\s\S]*?)<\/title>/i);
-              var team = m ? teamFromTitle(m[1].replace(/&amp;/g, '&').trim()) : null;
-              if (team) {
-                cache.m[pid] = team;
-                saveCache(cache);
-                targets.forEach(function (x) {
-                  if (x.pid === pid) addLabel(x.a, team, x.hl);
-                });
-              }
-            })
-            .catch(function () {})
-            .then(function () { active--; next(); });
-        })(ids[i++]);
-      }
+    var urls = statsUrls().filter(function (u) { return !statsDone[u]; });
+    busy = true;
+    var step;
+    if (urls.length) {
+      urls.forEach(function (u) { statsDone[u] = true; });
+      step = Promise.all(urls.map(function (u) {
+        return getHtml(u).then(readStats).catch(function () {});
+      }));
+    } else {
+      var ids = {};
+      missing.forEach(function (x) { if (!profileTried[x.pid]) ids[x.pid] = true; });
+      ids = Object.keys(ids).slice(0, MAX_PROFILE_LOOKUPS - Object.keys(profileTried).length);
+      if (!ids.length) { busy = false; return; }
+      step = ids.reduce(function (p, pid) { // one at a time
+        profileTried[pid] = true;
+        return p.then(function () {
+          return getHtml('/roster_players/' + pid)
+            .then(function (h) { readProfile(pid, h); })
+            .catch(function () {});
+        });
+      }, Promise.resolve());
     }
-    next();
+    step.then(function () {
+      saveCache();
+      paint();
+      busy = false;
+      run(); // fall back to profiles if anyone is still missing
+    });
   }
 
-  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', run);
-  else run();
+  function start() {
+    run();
+    var tries = 0;
+    var iv = setInterval(function () { run(); if (++tries >= 30) clearInterval(iv); }, 1000);
+  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start);
+  else start();
 })();
