@@ -855,3 +855,111 @@
     '}';
   document.head.appendChild(style);
 })();
+/* ===== Leader widgets: show team name under each player =====
+   Legacy.Hockey – add to league-enhancer.js
+   Looks up each player's team from their profile page title
+   ("Chaska - 2026-27 Regular Season - Roster - ...") and caches it
+   in the browser for 12 hours so repeat visits don't refetch. */
+(function () {
+  var CACHE_KEY = 'lh_leaderTeams_v1';
+  var TTL = 12 * 60 * 60 * 1000;
+
+  function loadCache() {
+    try {
+      var c = JSON.parse(localStorage.getItem(CACHE_KEY) || '{}');
+      return (c.t && Date.now() - c.t < TTL) ? c : { t: Date.now(), m: {} };
+    } catch (e) { return { t: Date.now(), m: {} }; }
+  }
+  function saveCache(c) {
+    try { localStorage.setItem(CACHE_KEY, JSON.stringify(c)); } catch (e) {}
+  }
+
+  function playerId(href) {
+    var m = (href || '').match(/roster_players\/(\d+)/);
+    return m ? m[1] : null;
+  }
+
+  function teamFromTitle(title) {
+    // Team is everything before " - 2026-27 ..." (the season)
+    var t = (title || '').split(/\s+-\s+\d{4}-\d{2}/)[0].trim();
+    return t && t !== title ? t : null;
+  }
+
+  function addStyles() {
+    if (document.getElementById('lh-leader-team-css')) return;
+    var s = document.createElement('style');
+    s.id = 'lh-leader-team-css';
+    s.textContent =
+      '.widget-leader .lh-team{display:block;font-size:12px;line-height:1.2;color:#777;font-weight:400;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}' +
+      '.widget-leader td a.leaderName{display:inline-block;max-width:calc(100% - 40px);vertical-align:middle;}' +
+      '.widget-leader td .lh-team{margin-left:40px;margin-top:-2px;}' +
+      '.widget-leader .stats-minor .lh-team{font-size:14px;margin-top:4px;}';
+    document.head.appendChild(s);
+  }
+
+  function addLabel(anchor, team, inHighlight) {
+    var host = inHighlight ? anchor.closest('.stats-minor') : anchor.parentNode;
+    if (!host || host.querySelector('.lh-team[data-pid]')) return;
+    var span = document.createElement('span');
+    span.className = 'lh-team';
+    span.setAttribute('data-pid', playerId(anchor.getAttribute('href')));
+    span.textContent = team;
+    host.appendChild(span);
+  }
+
+  function run() {
+    var widgets = document.querySelectorAll('.widget-leader');
+    if (!widgets.length) return;
+    addStyles();
+
+    var cache = loadCache();
+    var targets = []; // {a, pid, hl}
+    widgets.forEach(function (w) {
+      w.querySelectorAll('td a.leaderName').forEach(function (a) {
+        targets.push({ a: a, pid: playerId(a.getAttribute('href')), hl: false });
+      });
+      w.querySelectorAll('.stats-minor a[href*="roster_players"]').forEach(function (a) {
+        targets.push({ a: a, pid: playerId(a.getAttribute('href')), hl: true });
+      });
+    });
+
+    var need = {};
+    targets.forEach(function (x) {
+      if (!x.pid) return;
+      if (cache.m[x.pid]) addLabel(x.a, cache.m[x.pid], x.hl);
+      else need[x.pid] = true;
+    });
+
+    var ids = Object.keys(need);
+    if (!ids.length) return;
+
+    // Fetch a few at a time to be gentle on the server
+    var i = 0, active = 0, LIMIT = 4;
+    function next() {
+      while (active < LIMIT && i < ids.length) {
+        (function (pid) {
+          active++;
+          fetch('/roster_players/' + pid, { credentials: 'same-origin' })
+            .then(function (r) { return r.text(); })
+            .then(function (html) {
+              var m = html.match(/<title>([\s\S]*?)<\/title>/i);
+              var team = m ? teamFromTitle(m[1].replace(/&amp;/g, '&').trim()) : null;
+              if (team) {
+                cache.m[pid] = team;
+                saveCache(cache);
+                targets.forEach(function (x) {
+                  if (x.pid === pid) addLabel(x.a, team, x.hl);
+                });
+              }
+            })
+            .catch(function () {})
+            .then(function () { active--; next(); });
+        })(ids[i++]);
+      }
+    }
+    next();
+  }
+
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', run);
+  else run();
+})();
