@@ -1025,7 +1025,7 @@
  */
 (function () {
   'use strict';
-  var PAGES = 7, CACHE_MS = 24 * 60 * 60 * 1000;
+  var FIRST_PAGES = 4, PAGES = 8, CACHE_MS = 24 * 60 * 60 * 1000;
 
   function selectedTags() {
     var p = new URLSearchParams(location.search);
@@ -1084,11 +1084,16 @@
   function changed() { listeners.forEach(function (f) { f(); }); }
 
   if (!hit) {
-    var pending = PAGES;
-    for (var p = 1; p <= PAGES; p++) {
+    // Browsers open at most 6 connections to one site, so ask for the first 4
+    // pages (enough for any single filter: 30 teams a page) and only ask for
+    // more if page 4 comes back full.
+    var pending = 0;
+    var fetchPage = function (p) {
+      pending++;
       statsPage(m[1], sub, sel, p).then(function (names) {
         names.forEach(function (n) { teams.add(n); });
         if (!firstSeen && teams.size) { firstSeen = true; changed(); }
+        if (names.length >= 30 && p >= FIRST_PAGES && p < PAGES) fetchPage(p + 1);
       }).catch(function (e) {
         failed = true;
         console.warn('Schedule tag filter:', e);
@@ -1098,7 +1103,8 @@
         if (!failed) cacheSet(k, Array.from(teams));
         changed();
       });
-    }
+    };
+    for (var p = 1; p <= FIRST_PAGES; p++) fetchPage(p);
   }
 
   function whenRowsReady(cb) {
