@@ -1065,64 +1065,87 @@
     el.textContent = text;
   }
 
-  function run() {
-    var form = document.getElementById('tagGroups-filterable-schedule-choices');
-    if (!form) return;
-    var m = location.pathname.match(/league_instance\/(\d+)/);
-    var sub = new URLSearchParams(location.search).get('subseason');
-    var sel = selectedTags();
-    if (!m || !sub || !sel.tags.length) return;
+  // Start right away: the stats lookup needs only the address, so it begins
+  // while the rest of the page (ads, widgets) is still loading.
+  var m = location.pathname.match(/\/schedule\/day\/league_instance\/(\d+)/);
+  var sub = new URLSearchParams(location.search).get('subseason');
+  var sel = selectedTags();
+  if (!m || !sub || !sel.tags.length) return;
 
-    var gameRows = Array.prototype.filter.call(document.querySelectorAll('table tr'), function (r) {
-      return r.querySelector('a[href*="game/show"]');
-    });
-    if (!gameRows.length) return;
-    var rowTeams = gameRows.map(function (r) {
-      return Array.prototype.map.call(r.querySelectorAll('a[href*="/page/show/"]'), function (a) {
-        return a.textContent.replace(/\s+/g, ' ').trim();
-      });
-    });
+  // Hide the game rows until the filter is applied, so unfiltered games don't flash.
+  var style = document.createElement('style');
+  style.textContent = 'tr.compactGameList{visibility:hidden}';
+  (document.head || document.documentElement).appendChild(style);
+  var unhideTimer = setTimeout(function () { style.remove(); }, 20000); // safety net
 
-    function apply(teams, done) {
-      var shown = 0;
-      gameRows.forEach(function (r, i) {
-        var keep = rowTeams[i].some(function (n) { return teams.has(n); });
-        r.style.display = keep ? '' : 'none';
-        r.style.visibility = '';
-        if (keep) shown++;
-      });
-      var label = sel.tags.join(', ');
-      note(form, shown ? 'Showing ' + shown + ' of ' + gameRows.length + ' games: ' + label + (done ? '' : ' (still loading…)')
-                       : (done ? 'No games match ' + label + ' on this day.' : 'Filtering games…'));
-    }
+  var k = cacheKey(m[1], sub, sel), hit = cacheGet(k);
+  var teams = new Set(hit || []), complete = !!hit, failed = false, firstSeen = !!hit;
+  var listeners = [];
+  function changed() { listeners.forEach(function (f) { f(); }); }
 
-    var k = cacheKey(m[1], sub, sel), hit = cacheGet(k);
-    if (hit) { apply(new Set(hit), true); return; }
-
-    gameRows.forEach(function (r) { r.style.visibility = 'hidden'; });
-    note(form, 'Filtering games…');
-
-    var teams = new Set(), pending = PAGES, failed = false, first = true;
+  if (!hit) {
+    var pending = PAGES;
     for (var p = 1; p <= PAGES; p++) {
       statsPage(m[1], sub, sel, p).then(function (names) {
         names.forEach(function (n) { teams.add(n); });
-        if (first && teams.size) { first = false; apply(teams, false); }
+        if (!firstSeen && teams.size) { firstSeen = true; changed(); }
       }).catch(function (e) {
         failed = true;
         console.warn('Schedule tag filter:', e);
       }).then(function () {
         if (--pending) return;
-        if (failed && !teams.size) {
-          gameRows.forEach(function (r) { r.style.visibility = ''; r.style.display = ''; });
-          note(form, '');
-          return;
-        }
-        apply(teams, true);
+        complete = true;
         if (!failed) cacheSet(k, Array.from(teams));
+        changed();
       });
     }
   }
 
-  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', run);
-  else run();
+  function whenRowsReady(cb) {
+    var tries = 0;
+    (function look() {
+      var form = document.getElementById('tagGroups-filterable-schedule-choices');
+      var rows = form && Array.prototype.filter.call(document.querySelectorAll('table tr'), function (r) {
+        return r.querySelector('a[href*="game/show"]');
+      });
+      // The table is complete once the parser has moved past it (or the page is done).
+      var tbl = rows && rows.length && rows[0].closest('table');
+      var loaded = document.readyState !== 'loading' ||
+        !!(tbl && (tbl.nextElementSibling || (tbl.parentElement && tbl.parentElement.nextElementSibling)));
+      if (form && rows.length && loaded) return cb(form, rows);
+      if (form && loaded && !rows.length) { style.remove(); return; }
+      if (++tries < 300) setTimeout(look, 50); else style.remove();
+    })();
+  }
+
+  whenRowsReady(function (form, gameRows) {
+    var rowTeams = gameRows.map(function (r) {
+      return Array.prototype.map.call(r.querySelectorAll('a[href*="/page/show/"]'), function (a) {
+        return a.textContent.replace(/\s+/g, ' ').trim();
+      });
+    });
+    function render() {
+      if (failed && complete && !teams.size) {
+        gameRows.forEach(function (r) { r.style.display = ''; });
+        note(form, '');
+      } else if (firstSeen || complete) {
+        var shown = 0;
+        gameRows.forEach(function (r, i) {
+          var keep = rowTeams[i].some(function (n) { return teams.has(n); });
+          r.style.display = keep ? '' : 'none';
+          if (keep) shown++;
+        });
+        var label = sel.tags.join(', ');
+        note(form, shown ? 'Showing ' + shown + ' of ' + gameRows.length + ' games: ' + label + (complete ? '' : ' (still loading…)')
+                         : (complete ? 'No games match ' + label + ' on this day.' : 'Filtering games…'));
+      } else {
+        note(form, 'Filtering games…');
+        return;
+      }
+      clearTimeout(unhideTimer);
+      style.remove();
+    }
+    listeners.push(render);
+    render();
+  });
 })();
