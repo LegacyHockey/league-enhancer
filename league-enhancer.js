@@ -1195,3 +1195,16 @@
     '}';
   document.head.appendChild(s);
 })();
+
+/* ===== Mobile nav labels under the sport-header icons =====
+   On phones SportsEngine shows only icons in the Home / Schedule / Stats /
+   Standings bar. This shows the text label under each icon. Same CSS as the
+   team pages' head code (legacy-hockey-mobile-nav/mobile-styles.css), added
+   here so league pages like MSHSL get it too. Public view only. */
+(function () {
+  if (document.getElementById('lh-mobile-nav-css')) return;
+  var s = document.createElement('style');
+  s.id = 'lh-mobile-nav-css';
+  s.textContent = "#sport-header .sport-tools{margin:10px 0}@media only screen and (max-width:1024px){#sport-header .sport-tools{padding:0 10px}}#sport-header .sport-tools ul li{display:inline-block;float:left;border:0;margin:0 4px 0 0}@media only screen and (max-width:768px){#sport-header .sport-tools{padding:0 10px}#sport-header .sport-tools ul li a{cursor:pointer;-moz-osx-font-smoothing:grayscale;-webkit-font-smoothing:antialiased;display:block;font:bold 9px/1.5 \"Open Sans\",sans-serif;padding:10px 14px;text-align:left;letter-spacing:-1.1px;text-decoration:none;overflow-wrap:normal;width:100%;background:#fff;color:#222;border:none}#sport-header .sport-tools ul li{border:0;font-size:12px;margin:0}#sport-header .sport-tools ul li a{text-align:left;padding:5px}}#sport-header .sport-tools ul #tool-home a:before{content:\"\\f015\"}#sport-header .sport-tools ul #tool-roster a:before{content:\"\\f007\"}#sport-header .sport-tools ul #tool-game-schedule a:before{content:\"\\f133\"}#sport-header .sport-tools ul #tool-player-stats a:before{content:\"\\f080\"}#sport-header .sport-tools ul #tool-team-stats a:before{content:\"\\f1fe\"}#sport-header .sport-tools ul #tool-standings a:before{content:\"\\f1b3\"}#sport-header .sport-tools ul #tool-bracket a:before{content:\"\\f0e8\"}#sport-header .sport-tools ul #tool-photo a:before{content:\"\\f03e\"}#sport-header .sport-tools ul #tool-video a:before{content:\"\\f1c8\"}#sport-header .sport-tools ul #tool-posts a:before{content:\"\\f086\"}#sport-header .sport-tools ul .tool-yellow-admin a:before{content:\"\\f013\"}#sport-header .sport-tools ul .tool-yellow-manage-team a:before{content:\"\\f024\"}#sport-header .sport-tools ul.tools{width:100%}#sport-header .sport-tools .button-tool{float:left}#sport-header .sport-tools #autoRefreshBar li,#sport-header .sport-tools li{display:inline;float:left}#sport-header .sport-tools li.tool-yellow{border-color:#edc52c}#sport-header .sport-tools li.tool-yellow a{background:url(https://app-assets1.sportngin.com/app_images/sport-header/btnsBG-yl.gif) repeat-x #fddd40;border-color:#ffc;color:#807540}#sport-header .sport-tools li.tool-yellow:hover{border-color:#dda300;color:#594100}#sport-header .sport-tools li.tool-yellow:hover a{background-color:#fddd40;background-position:0 -80px;border-color:#ffc;color:#1a1a1a}#sport-header .sport-tools li.tool-yellow:active{border-color:#dda300;color:#594100}#sport-header .sport-tools li.tool-yellow:active a{background-color:#fddd40;background-position:0 -160px;color:#333}.sport-tools li{display:inline-block;float:left;border:3px solid transparent}";
+  document.head.appendChild(s);
+})();
