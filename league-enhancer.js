@@ -856,16 +856,20 @@
   document.head.appendChild(style);
 })();
 /* ===== Leader widgets: show team name under each player =====
-   Gets player -> team from ONE request to the league stats page the
-   widget links to (top 30 skaters, full team name in the Team cell).
-   Only a player missing from that list gets a profile-page lookup
-   (max 5). Results are cached in the browser for 3 days. Re-checks
-   for 30 seconds because the widgets are drawn after page load. */
+   Reads player -> team from SportsEngine's league stats list
+   (/stats/tab_league_instance_player_stats/<id>.js, 30 players a page),
+   sorted the way each widget is sorted, so its top 10 are on page 1.
+   Goalie widgets use the list sorted by minutes, because GAA/SV% leaders
+   must meet a minimum and a plain GAA sort puts 0.00 backups first.
+   Pages through (max 5) only until every player in the widget is found.
+   No profile-page lookups (SportsEngine's bot check blocks those).
+   Teams are cached in the browser for 3 days. Keeps watching the page,
+   so widgets that load late or in a tab clicked later still get labeled. */
 (function () {
   var CACHE_KEY = 'lh_leaderTeams_v2';
   var TTL = 3 * 24 * 60 * 60 * 1000;
-  var MAX_PROFILE_LOOKUPS = 5;
-  var statsDone = {}, profileTried = {}, busy = false;
+  var MAX_PAGES = 5;
+  var pagesDone = {}, listEnded = {}, busy = false;
 
   function loadCache() {
     try {
@@ -882,6 +886,10 @@
     var m = (href || '').match(/roster_players\/(\d+)/);
     return m ? m[1] : null;
   }
+  function param(u, k) {
+    var m = u.match(new RegExp('[?&]' + k + '=([^&#]+)'));
+    return m ? m[1] : '';
+  }
 
   function addStyles() {
     if (document.getElementById('lh-leader-team-css')) return;
@@ -895,22 +903,20 @@
     document.head.appendChild(s);
   }
 
-  function targets() {
+  function targets(w) {
     var out = [];
-    document.querySelectorAll('.widget-leader').forEach(function (w) {
-      w.querySelectorAll('td a.leaderName').forEach(function (a) {
-        out.push({ a: a, host: a.parentNode });
-      });
-      w.querySelectorAll('.stats-minor a[href*="roster_players"]').forEach(function (a) {
-        out.push({ a: a, host: a.closest('.stats-minor') });
-      });
+    w.querySelectorAll('td a.leaderName').forEach(function (a) {
+      out.push({ a: a, host: a.parentNode });
+    });
+    w.querySelectorAll('.stats-minor a[href*="roster_players"]').forEach(function (a) {
+      out.push({ a: a, host: a.closest('.stats-minor') });
     });
     out.forEach(function (x) { x.pid = pidOf(x.a.getAttribute('href')); });
     return out.filter(function (x) { return x.pid && x.host; });
   }
 
-  function paint() {
-    targets().forEach(function (x) {
+  function paint(w) {
+    targets(w).forEach(function (x) {
       var team = cache.m[x.pid];
       if (!team || x.host.querySelector('.lh-team')) return;
       var span = document.createElement('span');
@@ -920,26 +926,30 @@
     });
   }
 
-  function statsUrls() {
-    var urls = {};
-    document.querySelectorAll('.widget-leader a[href*="/stats/league_instance/"]').forEach(function (a) {
-      var u = a.getAttribute('href');
-      var li = (u.match(/league_instance\/(\d+)/) || [])[1];
-      var ss = (u.match(/subseason=(\d+)/) || [])[1];
-      if (li) urls['/stats/league_instance/' + li + (ss ? '?subseason=' + ss : '')] = true;
-    });
-    return Object.keys(urls);
+  // The stats list (without &page=) this widget's players come from
+  function listUrl(w) {
+    var links = [].map.call(w.querySelectorAll('a[href*="/stats/league_instance/"]'),
+      function (a) { return a.getAttribute('href'); });
+    if (!links.length) return null;
+    var link = links.filter(function (h) { return /order_by=/.test(h); })[0] || links[0];
+    var li = (link.match(/league_instance\/(\d+)/) || [])[1];
+    var ss = param(link, 'subseason');
+    if (!li || !ss) return null;
+    var mod = param(link, 'stat_tab') || 'ice_hockey_skater';
+    var ob = param(link, 'order_by') || 'hkspts';
+    var dir = (param(link, 'order_dir') || 'desc').toLowerCase();
+    if (/goalie/.test(mod)) { ob = 'hkgmin'; dir = 'desc'; }
+    return '/stats/tab_league_instance_player_stats/' + li + '.js?subseason=' + ss +
+      '&stat_module=' + mod + '&order_by=' + ob + '&dir=' + dir;
   }
 
-  function getHtml(url) {
-    return fetch(url, { credentials: 'same-origin' }).then(function (r) {
-      if (!r.ok) throw new Error(r.status); // e.g. 403 bot check
-      return r.text();
-    });
-  }
-
-  function readStats(html) {
+  // Response is JavaScript: $j(...).replaceWith("<escaped html>")
+  function readList(text) {
+    var m = text.match(/replaceWith\("([\s\S]*)"\)/);
+    if (!m) return 0;
+    var html = m[1].replace(/\\n/g, '\n').replace(/\\(.)/g, '$1');
     var d = new DOMParser().parseFromString(html, 'text/html');
+    var count = 0;
     d.querySelectorAll('table').forEach(function (t) {
       var heads = [].map.call(t.querySelectorAll('thead th'), function (h) { return h.textContent.trim(); });
       var ti = heads.indexOf('Team');
@@ -951,61 +961,65 @@
         var link = cell.querySelector('a');
         var team = (link && link.getAttribute('title')) || cell.textContent.trim();
         var pid = pidOf(a.getAttribute('href'));
-        if (pid && team) cache.m[pid] = team;
+        if (pid && team) { cache.m[pid] = team; count++; }
       });
     });
-  }
-
-  function readProfile(pid, html) {
-    var m = html.match(/<title>([\s\S]*?)<\/title>/i);
-    if (!m) return;
-    var title = m[1].replace(/&amp;/g, '&').trim();
-    var team = title.split(/\s+-\s+\d{4}-\d{2}/)[0].trim();
-    if (team && team !== title) cache.m[pid] = team;
+    return count;
   }
 
   function run() {
-    if (!document.querySelector('.widget-leader')) return;
+    var widgets = document.querySelectorAll('.widget-leader');
+    if (!widgets.length) return;
     addStyles();
-    paint();
+    widgets.forEach(paint);
     if (busy) return;
-    var missing = targets().filter(function (x) { return !cache.m[x.pid]; });
-    if (!missing.length) return;
 
-    var urls = statsUrls().filter(function (u) { return !statsDone[u]; });
-    busy = true;
-    var step;
-    if (urls.length) {
-      urls.forEach(function (u) { statsDone[u] = true; });
-      step = Promise.all(urls.map(function (u) {
-        return getHtml(u).then(readStats).catch(function () {});
-      }));
-    } else {
-      var ids = {};
-      missing.forEach(function (x) { if (!profileTried[x.pid]) ids[x.pid] = true; });
-      ids = Object.keys(ids).slice(0, MAX_PROFILE_LOOKUPS - Object.keys(profileTried).length);
-      if (!ids.length) { busy = false; return; }
-      step = ids.reduce(function (p, pid) { // one at a time
-        profileTried[pid] = true;
-        return p.then(function () {
-          return getHtml('/roster_players/' + pid)
-            .then(function (h) { readProfile(pid, h); })
-            .catch(function () {});
-        });
-      }, Promise.resolve());
-    }
-    step.then(function () {
-      saveCache();
-      paint();
-      busy = false;
-      run(); // fall back to profiles if anyone is still missing
+    // Next list page needed by the first widget still missing a team
+    var job = null;
+    [].some.call(widgets, function (w) {
+      var missing = targets(w).some(function (x) { return !cache.m[x.pid]; });
+      var base = missing && listUrl(w);
+      if (!base || listEnded[base]) return false;
+      for (var p = 1; p <= MAX_PAGES; p++) {
+        if (!pagesDone[base + '&page=' + p]) { job = { base: base, url: base + '&page=' + p }; return true; }
+      }
+      return false;
     });
+    if (!job) return;
+
+    busy = true;
+    pagesDone[job.url] = true;
+    fetch(job.url, { credentials: 'same-origin', headers: { 'X-Requested-With': 'XMLHttpRequest' } })
+      .then(function (r) { if (!r.ok) throw new Error(r.status); return r.text(); })
+      .then(function (t) { if (readList(t) < 30) listEnded[job.base] = true; })
+      .catch(function () { listEnded[job.base] = true; })
+      .then(function () {
+        saveCache();
+        busy = false;
+        run(); // paint, then fetch the next page if still needed
+      });
   }
 
+  var timer = null;
+  function schedule() {
+    if (timer) return;
+    timer = setTimeout(function () { timer = null; run(); }, 250);
+  }
   function start() {
     run();
+    new MutationObserver(function (muts) {
+      for (var i = 0; i < muts.length; i++) {
+        var added = muts[i].addedNodes;
+        for (var j = 0; j < added.length; j++) {
+          var n = added[j];
+          if (n.nodeType !== 1 || n.className === 'lh-team') continue;
+          if (n.matches('.widget-leader, .widget-leader *') || n.querySelector('.widget-leader')) { schedule(); return; }
+        }
+      }
+    }).observe(document.body, { childList: true, subtree: true });
+    // Backup in case a widget changes without adding nodes: re-check for a minute
     var tries = 0;
-    var iv = setInterval(function () { run(); if (++tries >= 30) clearInterval(iv); }, 1000);
+    var iv = setInterval(function () { run(); if (++tries >= 60) clearInterval(iv); }, 1000);
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start);
   else start();
