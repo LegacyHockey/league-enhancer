@@ -1169,3 +1169,29 @@
     render();
   });
 })();
+
+/* ===== Game pages on phones: date/location below the line score =====
+   SportsEngine's mobile layout lets the date/location bar (ul.game_info_bar_v2)
+   sit on top of the line score team names, worst with long tournament
+   locations. Below 768px this stacks logos, then line score, then the bar.
+   (Replaces legacy-hockey-custom-code/legacy-hockey-mobile-fix.js, with a
+   full-width rule added so the scoreboard doesn't collapse.) */
+(function () {
+  if (document.getElementById('lh-gameinfo-mobile-css')) return;
+  var s = document.createElement('style');
+  s.id = 'lh-gameinfo-mobile-css';
+  s.textContent =
+    '@media screen and (max-width:768px){' +
+      'body #GameShowScoreboardSimple{display:flex!important;flex-direction:column!important;width:100%!important;box-sizing:border-box!important;}' +
+      'body #GameShowScoreboardSimple>.game-header{order:1!important;}' +
+      'body #GameShowScoreboardSimple>table{order:2!important;}' +
+      'body #GameShowScoreboardSimple>ul.game_info_bar_v2{order:3!important;position:static!important;top:auto!important;left:auto!important;right:auto!important;bottom:auto!important;transform:none!important;float:none!important;clear:both!important;width:auto!important;margin:20px 0!important;padding:15px 10px!important;}' +
+      'body ul.game_info_bar_v2 li.location,body ul.game_info_bar_v2 li.location a{white-space:normal!important;overflow-wrap:break-word!important;max-width:100%!important;line-height:1.5!important;}' +
+      'body .game-header-center,body .game-header-center .datetime{display:inline-block!important;visibility:visible!important;opacity:1!important;}' +
+    '}' +
+    '@media screen and (max-width:480px){' +
+      'body ul.game_info_bar_v2{padding:20px 10px!important;}' +
+      'body ul.game_info_bar_v2 li.location{font-size:14px!important;}' +
+    '}';
+  document.head.appendChild(s);
+})();
