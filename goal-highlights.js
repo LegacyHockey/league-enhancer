@@ -22,7 +22,9 @@
 
   var CFG = {
     data: 'https://raw.githubusercontent.com/LegacyHockey/legacy-hockey-data/main/highlights/',
-    clip: function (id) { return 'https://assetcdn.reactoo.com/liveBarn/' + id + '/master.m3u8'; },
+    // A clip is a LiveBarn clip ID, or a full address to a video file (e.g. an MP4
+    // hosted in legacy-hockey-data/highlights/clips/ for clips added after the fact).
+    clip: function (id) { return /^https?:\/\//.test(id) ? id : 'https://assetcdn.reactoo.com/liveBarn/' + id + '/master.m3u8'; },
     hls: 'https://cdn.jsdelivr.net/npm/hls.js@1/dist/hls.min.js',
     brand: 'MNHockey.TV',
     brandUrl: 'https://www.mnhockey.tv'
@@ -97,7 +99,12 @@
     fb.href = src;
     err.style.display = 'none';
     if (hls) { hls.destroy(); hls = null; }
-    if (window.Hls && window.Hls.isSupported()) {
+    vid.onerror = null;
+    if (!/\.m3u8(\?|$)/i.test(src)) {
+      // Plain video file (MP4): play directly, no HLS.
+      vid.onerror = function () { err.style.display = 'block'; };
+      vid.src = src;
+    } else if (window.Hls && window.Hls.isSupported()) {
       hls = new window.Hls(); hls.loadSource(src); hls.attachMedia(vid);
       hls.on(window.Hls.Events.ERROR, function (e, d) { if (d.fatal) err.style.display = 'block'; });
     } else if (vid.canPlayType('application/vnd.apple.mpegurl')) {
@@ -114,7 +121,7 @@
     bd.classList.remove('on'); document.body.style.overflow = '';
     vid.pause();
     if (hls) { hls.destroy(); hls = null; }
-    vid.removeAttribute('src'); vid.load();
+    vid.onerror = null; vid.removeAttribute('src'); vid.load();
   }
 
   function attach(ul, goals) {
