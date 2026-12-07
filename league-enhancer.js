@@ -1,5 +1,10 @@
 (function(){
   'use strict';
+
+  // Older Safari (before 13.1) can't read optional chaining, so these helpers stand in for it.
+  function txt(el) { return el && el.textContent ? el.textContent.trim() : ''; }
+  function find(el, sel) { return el ? el.querySelector(sel) : null; }
+  function hrefMatch(a, re) { return a && a.href ? a.href.match(re) : null; }
   
   const CACHE_DURATION = 24 * 60 * 60 * 1000; // 1 day (rosters change in-season)
   const CACHE_PREFIX = 'lhRoster_v2_';           // new key: ignores old caches that saved empty rosters
@@ -133,7 +138,7 @@
         
         if (teamCell) {
           const teamLink = teamCell.querySelector('a[href*="/page/show/"]');
-          const teamIdMatch = teamLink?.href?.match(/page\/show\/(\d+)/);
+          const teamIdMatch = hrefMatch(teamLink, /page\/show\/(\d+)/);
           if (teamIdMatch) {
             teamIds.add(teamIdMatch[1]);
           }
@@ -320,7 +325,7 @@
       if (cells.length === 0) return;
       
       const teamCell = cells[teamIndex];
-      const teamLink = teamCell?.querySelector('a');
+      const teamLink = find(teamCell, 'a');
       
       if (teamLink) {
         const fullTeamName = teamLink.getAttribute('title');
@@ -436,11 +441,14 @@
     // Relative address: works on legacy.hockey with or without www.
     const url = `/roster/show/${teamId}?subseason=${season}`;
     
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 10000);
+    // AbortController (request time limit) only exists in Safari 12.1+; skip the limit on older browsers
+    const controller = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+    const timeout = controller ? setTimeout(() => controller.abort(), 10000) : null;
     
     try {
-      const response = await fetch(url, { signal: controller.signal, credentials: 'same-origin' });
+      const opts = { credentials: 'same-origin' };
+      if (controller) opts.signal = controller.signal;
+      const response = await fetch(url, opts);
       clearTimeout(timeout);
       
       if (!response.ok) {
@@ -454,11 +462,11 @@
       doc.querySelectorAll('table tbody tr').forEach(row => {
         const cells = row.querySelectorAll('td');
         if (cells.length >= 5) {
-          const number = cells[0]?.textContent?.trim();
-          const nameLink = cells[2]?.querySelector('a');
-          const playerIdMatch = nameLink?.href?.match(/roster_players\/(\d+)/);
-          const position = cells[3]?.textContent?.trim();
-          const grade = cells[4]?.textContent?.trim();
+          const number = txt(cells[0]);
+          const nameLink = find(cells[2], 'a');
+          const playerIdMatch = hrefMatch(nameLink, /roster_players\/(\d+)/);
+          const position = txt(cells[3]);
+          const grade = txt(cells[4]);
           
           if (playerIdMatch && number !== 'MGR') {
             playerMap[playerIdMatch[1]] = {
@@ -545,8 +553,8 @@
       if (cells.length === 0) return;
       
       const nameCell = cells[nameIndex];
-      const playerLink = nameCell?.querySelector('a');
-      const playerIdMatch = playerLink?.href?.match(/roster_players\/(\d+)/);
+      const playerLink = find(nameCell, 'a');
+      const playerIdMatch = hrefMatch(playerLink, /roster_players\/(\d+)/);
       
       let position = '';
       let grade = '';
@@ -594,8 +602,8 @@
     table.dataset[`sort${columnIndex}`] = direction;
     
     rows.sort((a, b) => {
-      const aVal = a.querySelectorAll('td')[columnIndex]?.textContent?.trim() || '';
-      const bVal = b.querySelectorAll('td')[columnIndex]?.textContent?.trim() || '';
+      const aVal = txt(a.querySelectorAll('td')[columnIndex]);
+      const bVal = txt(b.querySelectorAll('td')[columnIndex]);
       
       if (direction === 'asc') {
         return aVal.localeCompare(bVal);
