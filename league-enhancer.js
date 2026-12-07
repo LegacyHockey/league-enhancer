@@ -1,8 +1,64 @@
 (function(){
   'use strict';
   
-  const CACHE_DURATION = 7 * 24 * 60 * 60 * 1000; // 7 days
+  const CACHE_DURATION = 24 * 60 * 60 * 1000; // 1 day (rosters change in-season)
+  const CACHE_PREFIX = 'lhRoster_v2_';           // new key: ignores old caches that saved empty rosters
   let isEnhancing = false;
+
+  // Browser storage can be full or blocked (Safari especially); never let that stop the tables.
+  function cacheRead(key) {
+    try {
+      const raw = localStorage.getItem(key);
+      if (!raw) return null;
+      const c = JSON.parse(raw);
+      if (!c || !c.data || Date.now() - c.timestamp >= CACHE_DURATION) return null;
+      if (Object.keys(c.data).length === 0) return null; // an empty roster is a failed lookup, not data
+      return c.data;
+    } catch (e) { return null; }
+  }
+  function cacheWrite(key, data) {
+    if (!data || Object.keys(data).length === 0) return; // never remember a failed/empty lookup
+    try {
+      localStorage.setItem(key, JSON.stringify({ data: data, timestamp: Date.now() }));
+    } catch (e) {
+      console.warn('Stats Enhancer: could not cache team data:', e.message);
+    }
+  }
+
+  // Clear out old entries this site's scripts left behind, so storage never fills up.
+  function pruneStorage() {
+    try {
+      const now = Date.now();
+      const drop = [];
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i);
+        if (!k) continue;
+        if (/^team_\d+_\d+$/.test(k) || /^team_roster_\d+_\d+$/.test(k)) { drop.push(k); continue; } // old formats
+        if (k.indexOf(CACHE_PREFIX) === 0 || k.indexOf('lhTeamRoster_v2_') === 0) {
+          try { const v = JSON.parse(localStorage.getItem(k)); if (!v || now - v.timestamp > 2 * CACHE_DURATION) drop.push(k); } catch (e) { drop.push(k); }
+        } else if (k.indexOf('lhStream:') === 0) {
+          try { const v = JSON.parse(localStorage.getItem(k)); if (!v || now - v.t > 2 * 24 * 3600000) drop.push(k); } catch (e) { drop.push(k); }
+        }
+      }
+      drop.forEach(k => { try { localStorage.removeItem(k); } catch (e) {} });
+      if (drop.length) console.log('Stats Enhancer: cleared ' + drop.length + ' old saved entries');
+    } catch (e) {}
+  }
+  pruneStorage();
+
+  // Season id: from the address, or (when the address has no ?subseason=) the one the page links to most.
+  function currentSeason() {
+    const m = location.href.match(/subseason=(\d+)/);
+    if (m) return m[1];
+    const counts = {};
+    document.querySelectorAll('a[href*="subseason="]').forEach(a => {
+      const x = (a.getAttribute('href') || '').match(/subseason=(\d+)/);
+      if (x) counts[x[1]] = (counts[x[1]] || 0) + 1;
+    });
+    let best = null;
+    Object.keys(counts).forEach(k => { if (!best || counts[k] > counts[best]) best = k; });
+    return best;
+  }
   let lastEnhancedUrl = '';
   
   // Detect if on mobile
@@ -17,17 +73,16 @@
     isEnhancing = true;
     console.log('Stats Enhancer: Starting enhancement (Mobile: ' + isMobile + ')');
     
-    const seasonMatch = location.href.match(/subseason=(\d+)/);
-    if (!seasonMatch) {
-      isEnhancing = false;
-      return;
-    }
-    
-    const season = seasonMatch[1];
-    
     console.log('Waiting for tables to load...');
     await waitForTables();
     console.log('Tables loaded');
+    
+    const season = currentSeason();
+    if (!season) {
+      console.log('Stats Enhancer: no season id found on this page');
+      isEnhancing = false;
+      return;
+    }
     
     // Find all tables that need enhancement
     const allTables = [];
@@ -100,14 +155,7 @@
     // Check how many teams are already cached
     let cachedTeamCount = 0;
     for (const teamId of teamIds) {
-      const cacheKey = `team_${teamId}_${season}`;
-      const cached = localStorage.getItem(cacheKey);
-      if (cached) {
-        const parsedCache = JSON.parse(cached);
-        if (Date.now() - parsedCache.timestamp < CACHE_DURATION) {
-          cachedTeamCount++;
-        }
-      }
+      if (cacheRead(CACHE_PREFIX + teamId + '_' + season)) cachedTeamCount++;
     }
     
     const needsToFetch = cachedTeamCount < teamIds.size;
@@ -124,53 +172,38 @@
     let failedCount = 0;
     let fetchedCount = 0;
     
-    for (const teamId of teamIds) {
-      try {
-        const cacheKey = `team_${teamId}_${season}`;
-        let teamRoster = null;
-        
-        // Try cache first
-        const cached = localStorage.getItem(cacheKey);
-        if (cached) {
-          const parsedCache = JSON.parse(cached);
-          if (Date.now() - parsedCache.timestamp < CACHE_DURATION) {
-            teamRoster = parsedCache.data;
-            console.log(`Using cached data for team ${teamId}`);
+    // Load up to 6 rosters at a time (one at a time took 1-2 minutes on a cold cache)
+    const queue = Array.from(teamIds);
+    const toFetch = teamIds.size - cachedTeamCount;
+    async function worker() {
+      while (queue.length) {
+        const teamId = queue.shift();
+        try {
+          const cacheKey = CACHE_PREFIX + teamId + '_' + season;
+          let teamRoster = cacheRead(cacheKey);
+
+          // Fetch if not cached
+          if (!teamRoster) {
+            teamRoster = await fetchTeamRoster(teamId, season);
+            fetchedCount++;
+
+            // Cache it (only if the roster actually had players)
+            cacheWrite(cacheKey, teamRoster);
+
+            if (needsToFetch) {
+              showLoadingIndicator(`Loading data... ${fetchedCount}/${toFetch} teams`);
+            }
           }
+
+          Object.assign(playerData, teamRoster);
+          loadedCount++;
+        } catch (error) {
+          console.error(`Failed to fetch team ${teamId}:`, error.message);
+          failedCount++;
         }
-        
-        // Fetch if not cached
-        if (!teamRoster) {
-          console.log(`Fetching roster for team ${teamId}`);
-          teamRoster = await fetchTeamRoster(teamId, season);
-          fetchedCount++;
-          
-          // Cache it
-          try {
-            localStorage.setItem(cacheKey, JSON.stringify({
-              data: teamRoster,
-              timestamp: Date.now()
-            }));
-          } catch (e) {
-            console.warn('Could not cache team data:', e.message);
-          }
-          
-          // Small delay between fetches to avoid overwhelming mobile connections
-          await new Promise(resolve => setTimeout(resolve, isMobile ? 100 : 30));
-          
-          // Update progress only if showing indicator
-          if (needsToFetch && fetchedCount % 2 === 0) {
-            showLoadingIndicator(`Loading data... ${fetchedCount}/${teamIds.size - cachedTeamCount} teams`);
-          }
-        }
-        
-        Object.assign(playerData, teamRoster);
-        loadedCount++;
-      } catch (error) {
-        console.error(`Failed to fetch team ${teamId}:`, error.message);
-        failedCount++;
       }
     }
+    await Promise.all([worker(), worker(), worker(), worker(), worker(), worker()]);
     
     if (needsToFetch) {
       hideLoadingIndicator();
@@ -400,13 +433,14 @@
   }
   
   async function fetchTeamRoster(teamId, season) {
-    const url = `https://www.legacy.hockey/roster/show/${teamId}?subseason=${season}`;
+    // Relative address: works on legacy.hockey with or without www.
+    const url = `/roster/show/${teamId}?subseason=${season}`;
     
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), isMobile ? 8000 : 4000);
+    const timeout = setTimeout(() => controller.abort(), 10000);
     
     try {
-      const response = await fetch(url, { signal: controller.signal });
+      const response = await fetch(url, { signal: controller.signal, credentials: 'same-origin' });
       clearTimeout(timeout);
       
       if (!response.ok) {
@@ -436,6 +470,10 @@
         }
       });
       
+      if (Object.keys(playerMap).length === 0) {
+        // Got a page back but no roster table in it (bot check, error page, roster not loaded yet)
+        throw new Error('No roster rows in response');
+      }
       return playerMap;
     } catch (error) {
       clearTimeout(timeout);
