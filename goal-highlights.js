@@ -114,7 +114,11 @@
         hls.on(window.Hls.Events.MANIFEST_PARSED, function () { vid.play().catch(function () {}); });
         hls.on(window.Hls.Events.ERROR, function (e, d) {
           if (!d.fatal) return;
-          if (tries++ < 2 && bd.classList.contains('on')) { setTimeout(start, 1500); }
+          if (tries++ < 2 && bd.classList.contains('on')) {
+            // Some LiveBarn clips are stored at index.m3u8 instead of master.m3u8.
+            if (/\/master\.m3u8$/.test(src)) src = src.replace(/master\.m3u8$/, 'index.m3u8');
+            setTimeout(start, 1500);
+          }
           else { err.style.display = 'block'; }
         });
       };
