@@ -141,28 +141,38 @@
   }
 
   function attach(ul, goals) {
+    // Two passes over all goals: exact team + clock matches are claimed first
+    // (including goals with no clip, so they hold their slot), then team + scorer
+    // for rows whose time changed. Keeps a player's two goals from swapping clips.
     var used = [];
     var added = 0;
+    var rows = [];
     ul.querySelectorAll('li.scoring_info').forEach(function (row) {
       var clockEl = row.querySelector('li.game_clock');
       var d = row.querySelector('li.play_details');
       if (!clockEl || !d || d.querySelector('.lh-btn')) return;
-      var clock = norm(clockEl.textContent);
-      var team = norm((row.querySelector('li.team_name') || {}).textContent);
       var a = d.querySelector('a');
-      var scorer = norm(a ? a.textContent : '');
-      var pick = -1;
+      rows.push({ d: d, clock: norm(clockEl.textContent),
+        team: norm((row.querySelector('li.team_name') || {}).textContent),
+        scorer: norm(a ? a.textContent : ''), pick: -1 });
+    });
+    rows.forEach(function (r) {
       goals.forEach(function (g, i) {
-        if (pick >= 0 || used[i] || !g.clip || norm(g.team) !== team) return;
-        if (norm(g.time) === clock) pick = i;
+        if (r.pick >= 0 || used[i] || norm(g.team) !== r.team) return;
+        if (norm(g.time) === r.clock) { r.pick = i; used[i] = true; }
       });
-      if (pick < 0) goals.forEach(function (g, i) {
-        if (pick >= 0 || used[i] || !g.clip || norm(g.team) !== team) return;
-        if (scorer && norm(g.scorer) === scorer) pick = i;
+    });
+    rows.forEach(function (r) {
+      if (r.pick >= 0) return;
+      goals.forEach(function (g, i) {
+        if (r.pick >= 0 || used[i] || norm(g.team) !== r.team) return;
+        if (r.scorer && norm(g.scorer) === r.scorer) { r.pick = i; used[i] = true; }
       });
-      if (pick < 0) return;
-      used[pick] = true;
-      var g = goals[pick];
+    });
+    rows.forEach(function (r) {
+      if (r.pick < 0 || !goals[r.pick].clip) return;
+      var d = r.d;
+      var g = goals[r.pick];
       var b = document.createElement('button');
       b.type = 'button'; b.className = 'lh-btn'; b.innerHTML = CAM + ' Watch';
       b.title = 'Watch on ' + CFG.brand;
