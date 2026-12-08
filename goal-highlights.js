@@ -105,8 +105,20 @@
       vid.onerror = function () { err.style.display = 'block'; };
       vid.src = src;
     } else if (window.Hls && window.Hls.isSupported()) {
-      hls = new window.Hls(); hls.loadSource(src); hls.attachMedia(vid);
-      hls.on(window.Hls.Events.ERROR, function (e, d) { if (d.fatal) err.style.display = 'block'; });
+      // A just-posted clip can fail its first load while LiveBarn's servers warm up:
+      // retry up to twice before showing the error.
+      var tries = 0;
+      var start = function () {
+        if (hls) { hls.destroy(); }
+        hls = new window.Hls(); hls.loadSource(src); hls.attachMedia(vid);
+        hls.on(window.Hls.Events.MANIFEST_PARSED, function () { vid.play().catch(function () {}); });
+        hls.on(window.Hls.Events.ERROR, function (e, d) {
+          if (!d.fatal) return;
+          if (tries++ < 2 && bd.classList.contains('on')) { setTimeout(start, 1500); }
+          else { err.style.display = 'block'; }
+        });
+      };
+      start();
     } else if (vid.canPlayType('application/vnd.apple.mpegurl')) {
       vid.src = src;
     } else {
