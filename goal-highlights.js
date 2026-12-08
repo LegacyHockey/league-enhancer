@@ -157,7 +157,7 @@
     return added;
   }
 
-  fetch(CFG.data + gameId + '.json', { cache: 'no-cache' })
+  fetch(CFG.data + gameId + '.json?t=' + Math.floor(Date.now() / 60000), { cache: 'no-cache' })  // minute stamp skips GitHub's 5-minute raw cache
     .then(function (r) { return r.ok ? r.json() : null; })
     .then(function (data) {
       if (!data || !data.goals || !data.goals.length) return;
