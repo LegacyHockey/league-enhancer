@@ -27,12 +27,35 @@
     clip: function (id) { return /^https?:\/\//.test(id) ? id : 'https://assetcdn.reactoo.com/liveBarn/' + id + '/master.m3u8'; },
     hls: 'https://cdn.jsdelivr.net/npm/hls.js@1/dist/hls.min.js',
     brand: 'MNHockey.TV',
-    brandUrl: 'https://www.mnhockey.tv'
+    brandUrl: 'https://www.mnhockey.tv',
+    ga: 'G-8L7RS3HMSQ'   // Legacy Hockey's own GA4 stream; events go only here
   };
 
   var m = location.pathname.match(/\/game\/show\/(\d+)/);
   if (!m) return;
   var gameId = m[1];
+
+  // GA4: send highlight events straight to Legacy Hockey's property (send_to),
+  // not to whatever other tag the page carries. No page views are sent.
+  var gaReady = false;
+  function track(name, params) {
+    try {
+      window.dataLayer = window.dataLayer || [];
+      if (!window.gtag) window.gtag = function () { window.dataLayer.push(arguments); };
+      if (!gaReady) {
+        gaReady = true;
+        if (!document.querySelector('script[src*="googletagmanager.com/gtag/js"]')) {
+          var s = document.createElement('script');
+          s.async = true; s.src = 'https://www.googletagmanager.com/gtag/js?id=' + CFG.ga;
+          document.head.appendChild(s);
+          window.gtag('js', new Date());
+        }
+        window.gtag('config', CFG.ga, { send_page_view: false });
+      }
+      params.send_to = CFG.ga;
+      window.gtag('event', name, params);
+    } catch (e) {}
+  }
 
   function norm(s) { return (s || '').replace(/\s+/g, ' ').trim().toLowerCase(); }
 
@@ -130,7 +153,8 @@
     }
     bd.classList.add('on'); document.body.style.overflow = 'hidden';
     vid.play().catch(function () {});
-    if (window.gtag) window.gtag('event', 'goal_highlight_play', { game_id: gameId, clip_id: g.clip });
+    track('goal_highlight_play', { game_id: gameId, clip_id: String(g.clip).slice(0, 100),
+      highlight: (g.scorer + ' - ' + g.period + ' ' + g.time).slice(0, 100), matchup: (window.__lhMatchup || '').slice(0, 100) });
   }
 
   function close() {
@@ -194,6 +218,8 @@
           buildModal();
           var n = attach(ul, data.goals);
           console.log('Goal highlights: ' + n + ' of ' + data.goals.length + ' clips attached');
+          window.__lhMatchup = data.matchup || '';
+          if (n) track('goal_highlights_view', { game_id: gameId, matchup: window.__lhMatchup.slice(0, 100), clips: n });
         });
       });
     })
