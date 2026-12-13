@@ -917,7 +917,11 @@
    still show 10 Minnesota players, re-ranked with ties; players who move
    up get the default photo. Goalie widgets (GAA/SV% have a minimum
    SportsEngine doesn't expose) just lose the out-of-state rows and are
-   re-ranked. The featured leader box follows the new No. 1. */
+   re-ranked. The featured leader box follows the new No. 1.
+   A player who moves up gets their headshot from their team's roster page
+   (/roster/show/<team page id>, photos sit in each player's tooltip);
+   one request per team, cached with the team names. Profile pages are
+   never used (SportsEngine's bot check blocks them). */
 (function () {
   var CACHE_KEY = 'lh_leaderTeams_v2';
   var TTL = 3 * 24 * 60 * 60 * 1000;
@@ -934,6 +938,8 @@
     } catch (e) { return { t: Date.now(), m: {} }; }
   }
   var cache = loadCache();
+  cache.p = cache.p || {}; // player id -> roster photo URL ('' = none)
+  var rostersDone = {};
   function saveCache() {
     try { localStorage.setItem(CACHE_KEY, JSON.stringify(cache)); } catch (e) {}
   }
@@ -1023,12 +1029,13 @@
         if (!a || !cell) return;
         var link = cell.querySelector('a');
         var team = (link && link.getAttribute('title')) || cell.textContent.trim();
+        var teamId = link ? ((link.getAttribute('href') || '').match(/page\/show\/(\d+)/) || [])[1] : null;
         var pid = pidOf(a.getAttribute('href'));
         if (!pid || !team) return;
         cache.m[pid] = team;
         var vals = {};
         heads.forEach(function (h, i) { if (tr.cells[i]) vals[h.replace(/\s+/g, '')] = tr.cells[i].textContent.trim(); });
-        rows.push({ pid: pid, name: a.textContent.trim(), href: a.getAttribute('href'), vals: vals });
+        rows.push({ pid: pid, name: a.textContent.trim(), href: a.getAttribute('href'), vals: vals, teamId: teamId });
       });
     });
     return rows;
@@ -1073,6 +1080,41 @@
     if (photo) photo.setAttribute('src', bigPhoto(small && small.getAttribute('src')));
   }
 
+  // ---- headshots for players who move up ----
+  function applyPhoto(pid) {
+    var src = cache.p[pid];
+    if (!src) return;
+    document.querySelectorAll('.widget-leader').forEach(function (w) {
+      w.querySelectorAll('tbody tr').forEach(function (tr) {
+        var a = tr.querySelector('a.leaderName');
+        var img = tr.querySelector('img');
+        if (img && a && pidOf(a.getAttribute('href')) === pid && /no_photo/.test(img.getAttribute('src') || '')) img.setAttribute('src', src);
+      });
+      var cur = w.querySelector('.leader-highlight .stats-minor a[href*="roster_players"]');
+      var big = w.querySelector('.leader-highlight .player_photo img');
+      if (cur && big && pidOf(cur.getAttribute('href')) === pid && /no_photo/.test(big.getAttribute('src') || '')) big.setAttribute('src', bigPhoto(src));
+    });
+  }
+  function loadPhoto(pid, teamId, ss) {
+    if (cache.p[pid] !== undefined) { applyPhoto(pid); return; }
+    if (!teamId || !ss || rostersDone[teamId]) return;
+    rostersDone[teamId] = true;
+    fetch('/roster/show/' + teamId + '?subseason=' + ss, { credentials: 'same-origin' })
+      .then(function (r) { if (!r.ok) throw new Error(r.status); return r.text(); })
+      .then(function (h) {
+        var d = new DOMParser().parseFromString(h, 'text/html');
+        d.querySelectorAll('div[id^="player-"]').forEach(function (t) {
+          var img = t.querySelector('img');
+          var src = img ? (img.getAttribute('src') || '') : '';
+          cache.p[t.id.slice(7)] = /roster_player_info/.test(src) ? src : '';
+        });
+        if (cache.p[pid] === undefined) cache.p[pid] = '';
+        saveCache();
+        applyPhoto(pid);
+      })
+      .catch(function () {});
+  }
+
   // Returns false if it needs the stats list first.
   function dropOutOfState(w) {
     var tbody = w.querySelector('table tbody');
@@ -1092,7 +1134,7 @@
     } else {
       var key = statKey(w);
       var mn = rows.filter(function (r) { return !OOS.test(cache.m[r.pid] || ''); }).slice(0, trs.length || ROWS);
-      var byPid = {};
+      var byPid = {}, newcomers = [];
       trs.forEach(function (tr, i) { byPid[pids[i]] = tr; });
       var template = trs[0];
       var photoTemplate = w.querySelector('img[src*="no_photo"]');
@@ -1107,8 +1149,9 @@
           var nm = tr.querySelector('a.leaderName');
           if (nm) { nm.textContent = r.name; nm.setAttribute('title', "View " + r.name + "'s Player Profile"); }
           var img = tr.querySelector('img');
-          if (img) img.setAttribute('src', noPhoto);
+          if (img) img.setAttribute('src', cache.p[r.pid] || noPhoto);
           if (tr.cells[2] && r.vals[key] != null) tr.cells[2].textContent = r.vals[key];
+          newcomers.push(r);
         }
         tbody.appendChild(tr);
       });
@@ -1116,6 +1159,10 @@
     var left = [].slice.call(tbody.querySelectorAll('tr'));
     setRanks(left);
     setFeatured(w, left[0]);
+    if (newcomers && newcomers.length) {
+      var ss = param(base, 'subseason');
+      newcomers.forEach(function (r) { loadPhoto(r.pid, r.teamId, ss); });
+    }
     return true;
   }
 
