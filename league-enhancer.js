@@ -901,7 +901,7 @@
     '}';
   document.head.appendChild(style);
 })();
-/* ===== Leader widgets: team names + Minnesota-only leaders =====
+/* ===== Leader widgets: team names, Minnesota-only leaders, headshots =====
    Reads player -> team from SportsEngine's league stats list
    (/stats/tab_league_instance_player_stats/<id>.js, 30 players a page),
    sorted the way each widget is sorted, so its top 10 are on page 1.
